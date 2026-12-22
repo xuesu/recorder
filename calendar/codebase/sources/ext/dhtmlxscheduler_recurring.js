@@ -11,6 +11,7 @@ To use dhtmlxScheduler in non-GPL projects (and get Pro version of the product),
 Scheduler.plugin(function(scheduler){
 
 scheduler.config.occurrence_timestamp_in_utc = true; //fixed
+scheduler.config.alow_ignoring_daily_reschedule = true; // fixed
 scheduler.config.recurring_workdays = [1,2,3,4,5];
 scheduler.form_blocks["recurring"] = {
 	_get_node : function(node){
@@ -670,6 +671,20 @@ scheduler._get_rec_marker = function(time, id) {
 	if (ch) return ch[time];
 	return null;
 };
+scheduler._get_utc_day_start = function(time) {
+	return Math.floor(time / 86400000) * 86400000;
+};
+scheduler._pending_daily_reschedules = {};
+scheduler._add_daily_reschedule_marker = function(ev, parent) {
+	var parent_pattern = parent && (parent.rec_pattern || (parent.rec_type || "").split("#")[0]);
+	if (this.config.alow_ignoring_daily_reschedule &&
+		(ev.is_finished === true || ev.is_finished === "true") &&
+		ev.start_date < new Date() &&
+		parent_pattern && /^(day_|week_)/.test(parent_pattern)) {
+		this._add_rec_marker(ev, this._get_utc_day_start(ev.event_length * 1000));
+		ev._pid_time = ev.event_length * 1000;
+	}
+};
 scheduler._get_rec_markers = function(id) {
 	return (this._rec_markers_pull[id] || []);
 };
@@ -681,10 +696,28 @@ scheduler._rec_temp = [];
 
 		if (ev_id && scheduler.getEvent(ev_id)) {
 			var ev = scheduler.getEvent(ev_id);
-			if (this._is_modified_occurence(ev))
+			if (this._is_modified_occurence(ev)) {
 				scheduler._add_rec_marker(ev, ev.event_length * 1000);
-			if (ev.rec_type)
+				var parent = scheduler.getEvent(ev.event_pid);
+				if (parent) {
+					scheduler._add_daily_reschedule_marker(ev, parent);
+				} else if (scheduler.config.alow_ignoring_daily_reschedule) {
+					if (!scheduler._pending_daily_reschedules[ev.event_pid])
+						scheduler._pending_daily_reschedules[ev.event_pid] = [];
+					scheduler._pending_daily_reschedules[ev.event_pid].push(ev);
+				}
+			}
+			if (ev.rec_type) {
 				ev.rec_pattern = ev.rec_type.split("#")[0];
+				var pending = scheduler._pending_daily_reschedules[ev.id];
+				if (pending) {
+					for (var i = 0; i < pending.length; i++) {
+						if (scheduler.getEvent(pending[i].id) === pending[i])
+							scheduler._add_daily_reschedule_marker(pending[i], ev);
+					}
+					delete scheduler._pending_daily_reschedules[ev.id];
+				}
+			}
 		}
 		return ev_id;
 	};
@@ -1053,6 +1086,9 @@ scheduler.repeat_date = function(ev, stack, non_render, from, to, maxCount) {
 
 		var timestamp = (scheduler.config.occurrence_timestamp_in_utc) ? Date.UTC(td.getFullYear(), td.getMonth(), td.getDate(), td.getHours(), td.getMinutes(), td.getSeconds()) : td.valueOf();
 		var ch = this._get_rec_marker(timestamp, ev.id);
+		if (!ch && scheduler.config.alow_ignoring_daily_reschedule) {
+			ch = this._get_rec_marker(this._get_utc_day_start(timestamp), ev.id);
+		}
 		if (!ch) { // unmodified element of series
 			var ted = new Date(td.valueOf() + ev.event_length * 1000);
 			var copy = this._copy_event(ev);
@@ -1186,5 +1222,6 @@ scheduler.attachEvent("onClearAll", function(){
 	scheduler._rec_markers = {}; //clear recurring events data
 	scheduler._rec_markers_pull = {};
 	scheduler._rec_temp = [];
+	scheduler._pending_daily_reschedules = {};
 });
 });
